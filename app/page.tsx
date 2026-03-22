@@ -19,12 +19,18 @@ import { Plus, Users, Calendar, User, CalendarCheck } from "lucide-react";
 // ─── Types ────────────────────────────────────────────────────────────────────
 
 type TimeSlot = string; // "day-hour", e.g. "0-9" = Monday 9am
+type GroupId = string;
 
 type Member = {
   id: string;
   name: string;
   color: string;
   availability: TimeSlot[];
+};
+
+type GroupData = {
+  groupId: GroupId;
+  memberIds: string[];
 };
 
 // ─── Constants ────────────────────────────────────────────────────────────────
@@ -46,6 +52,8 @@ const slot = (day: number, hour: number): TimeSlot => `${day}-${hour}`;
 // Storage keys for auth and registry
 const STORAGE_USERS_KEY = "meetflow_users";
 const STORAGE_CURRENT_USER_KEY = "meetflow_current_user";
+const STORAGE_GROUP_INDEX_KEY = "meetflow_groups_index";
+const STORAGE_GROUP_KEY_PREFIX = "meetflow_group_";
 
 // Safe helpers for localStorage access
 function readUsersFromStorage(): string[] {
@@ -92,20 +100,92 @@ function writeCurrentUserToStorage(username: string | null) {
   }
 }
 
-// ─── Fake initial data ────────────────────────────────────────────────────────
+// ─── Group storage helpers (demo persistence) ─────────────────────────────────
+function getGroupStorageKey(groupId: GroupId): string {
+  return `${STORAGE_GROUP_KEY_PREFIX}${groupId}`;
+}
 
-// 假資料：三人皆有「週三 9–11」共同空閒，方便展示
+function readGroupsIndexFromStorage(): GroupId[] {
+  try {
+    if (typeof window === "undefined") return [];
+    const raw = window.localStorage.getItem(STORAGE_GROUP_INDEX_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeGroupsIndexToStorage(groupIds: GroupId[]) {
+  try {
+    if (typeof window === "undefined") return;
+    const unique = Array.from(new Set(groupIds)).filter((x) => x && x.trim().length > 0);
+    window.localStorage.setItem(STORAGE_GROUP_INDEX_KEY, JSON.stringify(unique));
+  } catch {
+    // ignore
+  }
+}
+
+function readGroupFromStorage(groupId: GroupId): GroupData | null {
+  try {
+    if (typeof window === "undefined") return null;
+    const raw = window.localStorage.getItem(getGroupStorageKey(groupId));
+    if (!raw) return null;
+    const parsed = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object") return null;
+    const memberIds = Array.isArray(parsed.memberIds)
+      ? parsed.memberIds.filter((x: unknown) => typeof x === "string")
+      : [];
+    const id = typeof parsed.groupId === "string" ? parsed.groupId : groupId;
+    return { groupId: id, memberIds };
+  } catch {
+    return null;
+  }
+}
+
+function writeGroupToStorage(group: GroupData) {
+  try {
+    if (typeof window === "undefined") return;
+    const key = getGroupStorageKey(group.groupId);
+    window.localStorage.setItem(key, JSON.stringify(group));
+    const idx = readGroupsIndexFromStorage();
+    if (!idx.includes(group.groupId)) {
+      writeGroupsIndexToStorage([...idx, group.groupId]);
+    }
+  } catch {
+    // ignore
+  }
+}
+
+function getMemberIdFromUsername(username: string): string {
+  return `user:${username.trim()}`;
+}
+
+function buildAvailabilityExcludingDay(excludedDayIndex: number): TimeSlot[] {
+  // Build all slots across DAYS/HOURS except the excluded day index (0..4)
+  const slots: TimeSlot[] = [];
+  for (let d = 0; d < DAYS.length; d++) {
+    if (d === excludedDayIndex) continue;
+    for (const h of HOURS) {
+      slots.push(slot(d, h));
+    }
+  }
+  return slots;
+}
+
+// ─── Fake initial data ────────────────────────────────────────────────────────
 const INITIAL_MEMBERS: Member[] = [
   {
     id: "me",
     name: "我",
     color: "bg-blue-500",
     availability: [
-      slot(0, 9), slot(0, 10), slot(0, 11),          // Mon 9–12
-      slot(0, 14), slot(0, 15), slot(0, 16),         // Mon 14–17
-      slot(2, 9),  slot(2, 10), slot(2, 11),         // Wed 9–12（共同）
-      slot(3, 14), slot(3, 15), slot(3, 16),         // Thu 14–17
-      slot(4, 9),  slot(4, 10),                      // Fri 9–11
+      slot(0, 9), slot(0, 10), slot(0, 11),
+      slot(0, 14), slot(0, 15), slot(0, 16),
+      slot(2, 9), slot(2, 10), slot(2, 11),
+      slot(3, 14), slot(3, 15), slot(3, 16),
+      slot(4, 9), slot(4, 10),
     ],
   },
   {
@@ -113,10 +193,10 @@ const INITIAL_MEMBERS: Member[] = [
     name: "小梁",
     color: "bg-green-500",
     availability: [
-      slot(0, 9),  slot(0, 10), slot(0, 11),         // Mon 9–12
-      slot(2, 9),  slot(2, 10), slot(2, 11),         // Wed 9–12（共同）
-      slot(2, 14), slot(2, 15), slot(2, 16),         // Wed 14–17
-      slot(4, 9),  slot(4, 10),                      // Fri 9–11
+      slot(0, 9), slot(0, 10), slot(0, 11),
+      slot(2, 9), slot(2, 10), slot(2, 11),
+      slot(2, 14), slot(2, 15), slot(2, 16),
+      slot(4, 9), slot(4, 10),
     ],
   },
   {
@@ -124,10 +204,41 @@ const INITIAL_MEMBERS: Member[] = [
     name: "盧盧",
     color: "bg-purple-500",
     availability: [
-      slot(1, 10), slot(1, 11), slot(1, 12),         // Tue 10–13
-      slot(2, 9),  slot(2, 10), slot(2, 11),         // Wed 9–12（共同）
-      slot(3, 14), slot(3, 15),                      // Thu 14–16
+      slot(1, 10), slot(1, 11), slot(1, 12),
+      slot(2, 9), slot(2, 10), slot(2, 11),
+      slot(3, 14), slot(3, 15),
     ],
+  },
+  // Pre-seeded amy1..amy5 with weekday-exclusion patterns
+  {
+    id: "amy1",
+    name: "amy1",
+    color: "bg-orange-500",
+    availability: buildAvailabilityExcludingDay(0), // exclude Monday
+  },
+  {
+    id: "amy2",
+    name: "amy2",
+    color: "bg-pink-500",
+    availability: buildAvailabilityExcludingDay(1), // exclude Tuesday
+  },
+  {
+    id: "amy3",
+    name: "amy3",
+    color: "bg-teal-500",
+    availability: buildAvailabilityExcludingDay(2), // exclude Wednesday
+  },
+  {
+    id: "amy4",
+    name: "amy4",
+    color: "bg-indigo-500",
+    availability: buildAvailabilityExcludingDay(3), // exclude Thursday
+  },
+  {
+    id: "amy5",
+    name: "amy5",
+    color: "bg-red-500",
+    availability: buildAvailabilityExcludingDay(4), // exclude Friday
   },
 ];
 
@@ -208,26 +319,49 @@ export default function MeetFlow() {
   const [newName, setNewName] = useState("");
   const [open, setOpen] = useState(false);
   const [viewId, setViewId] = useState("xiao-liang");
+  // Group-related state
+  const [groups, setGroups] = useState<GroupId[]>([]);
+  const [groupInput, setGroupInput] = useState<string>("");
+  const [groupDialogOpen, setGroupDialogOpen] = useState(false);
+  const [groupMemberPickerOpen, setGroupMemberPickerOpen] = useState(false);
+  const [pendingCreateGroupId, setPendingCreateGroupId] = useState<GroupId | null>(null);
+  const [pendingMemberIds, setPendingMemberIds] = useState<string[]>([]);
+  const [selectedGroup, setSelectedGroup] = useState<GroupId | "all">("all");
   // Auth-related state
   const [currentUser, setCurrentUser] = useState<string | null>(null);
   const [registry, setRegistry] = useState<string[]>([]);
   const [loginInput, setLoginInput] = useState<string>("");
 
-  const me = members.find((m) => m.id === "me")!;
-  const others = members.filter((m) => m.id !== "me");
+  const currentMemberId = useMemo(() => {
+    if (members.some((m) => m.id === "me")) return "me";
+    return currentUser ? getMemberIdFromUsername(currentUser) : null;
+  }, [members, currentUser]);
+  const me = currentMemberId ? members.find((m) => m.id === currentMemberId) ?? null : null;
+  const others = members.filter((m) => m.id !== currentMemberId);
   const viewing = members.find((m) => m.id === viewId) ?? others[0];
+
+  // Members participating in the intersection calculation based on selected group
+  const filteredMembersForCommon = useMemo(() => {
+    if (selectedGroup === "all") return members;
+    const gd = readGroupFromStorage(selectedGroup);
+    if (!gd) return [];
+    const set = new Set(gd.memberIds);
+    return members.filter((m) => set.has(m.id));
+  }, [members, selectedGroup]);
 
   const commonSlots = DAYS.flatMap((_, d) =>
     HOURS.filter((h) =>
-      members.every((m) => m.availability.includes(slot(d, h)))
+      filteredMembersForCommon.length > 0 &&
+      filteredMembersForCommon.every((m) => m.availability.includes(slot(d, h)))
     ).map((h) => slot(d, h))
   );
 
   function toggleMySlot(day: number, hour: number) {
+    if (!currentMemberId) return;
     const s = slot(day, hour);
     setMembers((prev) =>
       prev.map((m) =>
-        m.id !== "me"
+        m.id !== currentMemberId
           ? m
           : {
               ...m,
@@ -262,6 +396,57 @@ export default function MeetFlow() {
     if (storedCurrent && storedCurrent.trim().length > 0) {
       setCurrentUser(storedCurrent.trim());
     }
+    // Initialize groups from storage index
+    const idx = readGroupsIndexFromStorage();
+    setGroups(idx);
+  }, []);
+
+  // Ensure logged-in user always exists as a schedulable member.
+  useEffect(() => {
+    if (!currentUser) return;
+    const memberId = getMemberIdFromUsername(currentUser);
+    setMembers((prev) => {
+      // When seeded demo member "me" exists, treat it as current user and avoid duplicates.
+      if (prev.some((m) => m.id === "me")) return prev;
+      if (prev.some((m) => m.id === memberId)) return prev;
+      return [
+        ...prev,
+        {
+          id: memberId,
+          name: currentUser,
+          color: COLORS[prev.length % COLORS.length],
+          availability: [],
+        },
+      ];
+    });
+  }, [currentUser]);
+
+  // One-time seed: amy1..amy5 with weekday-exclusion availabilities
+  useEffect(() => {
+    try {
+      if (typeof window === "undefined") return;
+      const FLAG = "meetflow_seed_amy_members_v1";
+      if (window.localStorage.getItem(FLAG)) return;
+      setMembers((prev) => {
+        const existingIds = new Set(prev.map((m) => m.id));
+        const additions: Member[] = [];
+        const names = ["amy1", "amy2", "amy3", "amy4", "amy5"];
+        names.forEach((name, idx) => {
+          if (existingIds.has(name)) return;
+          additions.push({
+            id: name,
+            name,
+            color: COLORS[(prev.length + additions.length) % COLORS.length],
+            availability: buildAvailabilityExcludingDay(idx), // 0..4 exclude Mon..Fri
+          });
+        });
+        if (additions.length === 0) return prev;
+        return [...prev, ...additions];
+      });
+      window.localStorage.setItem(FLAG, "1");
+    } catch {
+      // ignore for demo
+    }
   }, []);
 
   // ─── Auth: Login flow ───────────────────────────────────────────────────────
@@ -289,11 +474,91 @@ export default function MeetFlow() {
     }
   }
 
+  // ─── Groups: Create/Join by id and snapshot current members ──────────────────
+  function handleJoinGroup() {
+    const gid = groupInput.trim();
+    if (!gid || !currentMemberId) {
+      return;
+    }
+    const existing = readGroupFromStorage(gid);
+
+    // Ask for confirmation depending on whether the group exists
+    if (typeof window !== "undefined") {
+      if (existing) {
+        const idToMember = new Map(members.map((m) => [m.id, m]));
+        const existingNames = existing.memberIds
+          .map((id) => idToMember.get(id)?.name ?? id)
+          .filter((n) => typeof n === "string");
+        const list = existingNames.length > 0 ? existingNames.join("、") : "（無）";
+        const ok = window.confirm(`是否加入「${gid}」？\n目前成員：${list}`);
+        if (!ok) return;
+        const next: GroupData = {
+          groupId: gid,
+          memberIds: Array.from(new Set([...existing.memberIds, currentMemberId])),
+        };
+        writeGroupToStorage(next);
+        const idx = readGroupsIndexFromStorage();
+        setGroups(idx);
+        setSelectedGroup(gid);
+        setGroupInput("");
+        setGroupDialogOpen(false);
+      } else {
+        const ok = window.confirm(`是否新增群組「${gid}」？`);
+        if (!ok) return;
+        // Step 2 for new group: pick members via checklist dialog.
+        setPendingCreateGroupId(gid);
+        setPendingMemberIds([currentMemberId]);
+        setGroupMemberPickerOpen(true);
+        return;
+      }
+    }
+  }
+
+  function togglePendingMember(memberId: string) {
+    setPendingMemberIds((prev) =>
+      prev.includes(memberId) ? prev.filter((id) => id !== memberId) : [...prev, memberId]
+    );
+  }
+
+  function finalizeCreateGroupWithMembers() {
+    if (!pendingCreateGroupId) return;
+    const memberIds = Array.from(new Set(pendingMemberIds));
+    if (memberIds.length === 0) {
+      if (typeof window !== "undefined") {
+        window.alert("請至少勾選一位成員");
+      }
+      return;
+    }
+    writeGroupToStorage({
+      groupId: pendingCreateGroupId,
+      memberIds,
+    });
+    const idx = readGroupsIndexFromStorage();
+    setGroups(idx);
+    setSelectedGroup(pendingCreateGroupId);
+    setGroupInput("");
+    setPendingCreateGroupId(null);
+    setPendingMemberIds([]);
+    setGroupMemberPickerOpen(false);
+    setGroupDialogOpen(false);
+  }
+
   // ─── Auth: Logout flow ──────────────────────────────────────────────────────
   function handleLogout() {
     setCurrentUser(null);
     writeCurrentUserToStorage(null);
   }
+
+  // Derive selected group's member names for display
+  const selectedGroupMemberNames = useMemo(() => {
+    if (selectedGroup === "all") return [];
+    const gd = readGroupFromStorage(selectedGroup);
+    if (!gd) return [];
+    const idToMember = new Map(members.map((m) => [m.id, m]));
+    return gd.memberIds
+      .map((id) => idToMember.get(id)?.name ?? id)
+      .filter((name) => typeof name === "string");
+  }, [members, selectedGroup]);
 
   // Whether to show the main scheduler UI
   const isAuthenticated = useMemo(() => !!currentUser && currentUser.trim().length > 0, [currentUser]);
@@ -382,31 +647,111 @@ export default function MeetFlow() {
                   共 {members.length} 位成員
                 </p>
               </div>
-              <Dialog open={open} onOpenChange={setOpen}>
-                <DialogTrigger asChild>
-                  <Button size="sm" className="gap-1.5">
-                    <Plus className="w-4 h-4" />
-                    加入成員
-                  </Button>
-                </DialogTrigger>
-                <DialogContent className="sm:max-w-xs">
-                  <DialogHeader>
-                    <DialogTitle>加入新成員</DialogTitle>
-                  </DialogHeader>
-                  <div className="flex flex-col gap-3 mt-2">
-                    <Input
-                      placeholder="輸入成員名稱"
-                      value={newName}
-                      onChange={(e) => setNewName(e.target.value)}
-                      onKeyDown={(e) => e.key === "Enter" && addMember()}
-                      autoFocus
-                    />
-                    <Button onClick={addMember} disabled={!newName.trim()}>
-                      確認加入
+              <div className="flex items-center gap-2">
+                <Dialog open={open} onOpenChange={setOpen}>
+                  <DialogTrigger asChild>
+                    <Button size="sm" className="gap-1.5">
+                      <Plus className="w-4 h-4" />
+                      加入成員
                     </Button>
-                  </div>
-                </DialogContent>
-              </Dialog>
+                  </DialogTrigger>
+                  <DialogContent className="sm:max-w-xs">
+                    <DialogHeader>
+                      <DialogTitle>加入新成員</DialogTitle>
+                    </DialogHeader>
+                    <div className="flex flex-col gap-3 mt-2">
+                      <Input
+                        placeholder="輸入成員名稱"
+                        value={newName}
+                        onChange={(e) => setNewName(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && addMember()}
+                        autoFocus
+                      />
+                      <Button onClick={addMember} disabled={!newName.trim()}>
+                        確認加入
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+                <Dialog open={groupDialogOpen} onOpenChange={setGroupDialogOpen}>
+                  <DialogTrigger asChild>
+                    <Button size="sm" variant="outline" className="gap-1.5">
+                      <Plus className="w-4 h-4" />
+                      加入群組
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent className="sm:max-w-xs">
+                    <DialogHeader>
+                      <DialogTitle>加入或建立群組</DialogTitle>
+                    </DialogHeader>
+                    <div className="flex flex-col gap-3 mt-2">
+                      <Input
+                        placeholder="輸入群組 ID"
+                        value={groupInput}
+                        onChange={(e) => setGroupInput(e.target.value)}
+                        onKeyDown={(e) => e.key === "Enter" && handleJoinGroup()}
+                        autoFocus
+                      />
+                      <Button onClick={handleJoinGroup} disabled={!groupInput.trim()}>
+                        確認
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+                <Dialog
+                  open={groupMemberPickerOpen}
+                  onOpenChange={(nextOpen) => {
+                    setGroupMemberPickerOpen(nextOpen);
+                    if (!nextOpen) {
+                      setPendingCreateGroupId(null);
+                      setPendingMemberIds([]);
+                    }
+                  }}
+                >
+                  <DialogContent className="sm:max-w-sm">
+                    <DialogHeader>
+                      <DialogTitle>
+                        選擇要加入「{pendingCreateGroupId ?? ""}」的成員
+                      </DialogTitle>
+                    </DialogHeader>
+                    <div className="mt-2 max-h-72 overflow-y-auto space-y-2">
+                      {members.map((m) => (
+                        <label
+                          key={m.id}
+                          className="flex items-center gap-2 rounded border px-3 py-2 cursor-pointer"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={pendingMemberIds.includes(m.id)}
+                            onChange={() => togglePendingMember(m.id)}
+                          />
+                          <span className="text-sm">{m.name}</span>
+                          {m.id === currentMemberId ? (
+                            <Badge variant="outline" className="text-xs ml-auto">
+                              你
+                            </Badge>
+                          ) : null}
+                        </label>
+                      ))}
+                    </div>
+                    <div className="mt-3 flex justify-end gap-2">
+                      <Button
+                        variant="outline"
+                        onClick={() => {
+                          setGroupMemberPickerOpen(false);
+                          setPendingCreateGroupId(null);
+                          setPendingMemberIds([]);
+                        }}
+                      >
+                        取消
+                      </Button>
+                      <Button onClick={finalizeCreateGroupWithMembers}>
+                        確定
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
+              </div>
             </div>
 
             <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -426,7 +771,7 @@ export default function MeetFlow() {
                         {m.availability.length} 個空閒時段
                       </p>
                     </div>
-                    {m.id === "me" && (
+                    {m.id === currentMemberId && (
                       <Badge variant="outline" className="text-xs shrink-0">
                         你
                       </Badge>
@@ -454,7 +799,7 @@ export default function MeetFlow() {
                   ]}
                 />
                 <ScheduleGrid
-                  availability={me.availability}
+                  availability={me?.availability ?? []}
                   onToggle={toggleMySlot}
                 />
               </CardContent>
@@ -526,8 +871,33 @@ export default function MeetFlow() {
             <div className="mb-5">
               <h2 className="text-base font-semibold">共同空閒時間</h2>
               <p className="text-sm text-muted-foreground mt-0.5">
-                所有 {members.length} 位成員都空閒的時段
+                {selectedGroup === "all"
+                  ? `所有 ${members.length} 位成員都空閒的時段`
+                  : `群組「${selectedGroup}」的交集空閒時段`}{selectedGroup !== "all" && selectedGroupMemberNames.length > 0
+                  ? `（成員：${selectedGroupMemberNames.join("、")}）`
+                  : ""}
               </p>
+            </div>
+
+            {/* Group filter row */}
+            <div className="flex flex-wrap gap-2 mb-4">
+              <Button
+                size="sm"
+                variant={selectedGroup === "all" ? "default" : "outline"}
+                onClick={() => setSelectedGroup("all")}
+              >
+                全部成員
+              </Button>
+              {groups.map((gid) => (
+                <Button
+                  key={gid}
+                  size="sm"
+                  variant={selectedGroup === gid ? "default" : "outline"}
+                  onClick={() => setSelectedGroup(gid)}
+                >
+                  {gid}
+                </Button>
+              ))}
             </div>
 
             <Card>
@@ -538,7 +908,11 @@ export default function MeetFlow() {
                     { color: "bg-muted border border-border", label: "非共同" },
                   ]}
                 />
-                {commonSlots.length === 0 ? (
+                {filteredMembersForCommon.length === 0 ? (
+                  <p className="text-center text-muted-foreground py-10 text-sm">
+                    目前沒有符合的群組成員，請先在「成員」頁加入，或更換群組。
+                  </p>
+                ) : commonSlots.length === 0 ? (
                   <p className="text-center text-muted-foreground py-10 text-sm">
                     目前沒有共同空閒時段
                   </p>
@@ -548,7 +922,7 @@ export default function MeetFlow() {
               </CardContent>
             </Card>
 
-            {commonSlots.length > 0 && (
+            {filteredMembersForCommon.length > 0 && commonSlots.length > 0 && (
               <div className="mt-4 grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 gap-2">
                 {commonSlots.map((s) => {
                   const [d, h] = s.split("-").map(Number);
