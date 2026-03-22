@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Badge } from "@/components/ui/badge";
@@ -42,6 +42,55 @@ const COLORS = [
 ];
 
 const slot = (day: number, hour: number): TimeSlot => `${day}-${hour}`;
+
+// Storage keys for auth and registry
+const STORAGE_USERS_KEY = "meetflow_users";
+const STORAGE_CURRENT_USER_KEY = "meetflow_current_user";
+
+// Safe helpers for localStorage access
+function readUsersFromStorage(): string[] {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage.getItem(STORAGE_USERS_KEY) : null;
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+function writeUsersToStorage(users: string[]) {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.setItem(STORAGE_USERS_KEY, JSON.stringify(Array.from(new Set(users))));
+  } catch {
+    // ignore write failures for demo-level auth
+  }
+}
+
+function readCurrentUserFromStorage(): string | null {
+  try {
+    const raw = typeof window !== "undefined" ? window.localStorage.getItem(STORAGE_CURRENT_USER_KEY) : null;
+    if (!raw) return null;
+    const val = String(raw).trim();
+    return val.length > 0 ? val : null;
+  } catch {
+    return null;
+  }
+}
+
+function writeCurrentUserToStorage(username: string | null) {
+  try {
+    if (typeof window === "undefined") return;
+    if (!username || username.trim().length === 0) {
+      window.localStorage.removeItem(STORAGE_CURRENT_USER_KEY);
+    } else {
+      window.localStorage.setItem(STORAGE_CURRENT_USER_KEY, username.trim());
+    }
+  } catch {
+    // ignore write failures for demo-level auth
+  }
+}
 
 // ─── Fake initial data ────────────────────────────────────────────────────────
 
@@ -159,6 +208,10 @@ export default function MeetFlow() {
   const [newName, setNewName] = useState("");
   const [open, setOpen] = useState(false);
   const [viewId, setViewId] = useState("xiao-liang");
+  // Auth-related state
+  const [currentUser, setCurrentUser] = useState<string | null>(null);
+  const [registry, setRegistry] = useState<string[]>([]);
+  const [loginInput, setLoginInput] = useState<string>("");
 
   const me = members.find((m) => m.id === "me")!;
   const others = members.filter((m) => m.id !== "me");
@@ -201,6 +254,50 @@ export default function MeetFlow() {
     setOpen(false);
   }
 
+  // ─── Auth: Initialize from storage ──────────────────────────────────────────
+  useEffect(() => {
+    const storedUsers = readUsersFromStorage();
+    setRegistry(storedUsers);
+    const storedCurrent = readCurrentUserFromStorage();
+    if (storedCurrent && storedCurrent.trim().length > 0) {
+      setCurrentUser(storedCurrent.trim());
+    }
+  }, []);
+
+  // ─── Auth: Login flow ───────────────────────────────────────────────────────
+  function handleLogin() {
+    const username = loginInput.trim();
+    if (!username) {
+      return; // do nothing for empty input
+    }
+    const exists = registry.includes(username);
+    if (exists) {
+      setCurrentUser(username);
+      writeCurrentUserToStorage(username);
+      return;
+    }
+    // Unknown account confirmation
+    const confirmed = typeof window !== "undefined" ? window.confirm("是否新增帳號？") : false;
+    if (confirmed) {
+      const nextRegistry = [...registry, username];
+      setRegistry(nextRegistry);
+      writeUsersToStorage(nextRegistry);
+      setCurrentUser(username);
+      writeCurrentUserToStorage(username);
+    } else {
+      // Keep input as-is and remain on login gate
+    }
+  }
+
+  // ─── Auth: Logout flow ──────────────────────────────────────────────────────
+  function handleLogout() {
+    setCurrentUser(null);
+    writeCurrentUserToStorage(null);
+  }
+
+  // Whether to show the main scheduler UI
+  const isAuthenticated = useMemo(() => !!currentUser && currentUser.trim().length > 0, [currentUser]);
+
   return (
     <div className="min-h-screen bg-background">
       {/* ── Header ── */}
@@ -211,11 +308,51 @@ export default function MeetFlow() {
           <Badge variant="secondary" className="text-xs font-normal">
             Beta
           </Badge>
+          <div className="ml-auto flex items-center gap-2">
+            {isAuthenticated ? (
+              <>
+                <Badge variant="outline" className="text-xs">{currentUser}</Badge>
+                <Button size="sm" variant="outline" onClick={handleLogout}>
+                  登出
+                </Button>
+              </>
+            ) : null}
+          </div>
         </div>
       </header>
 
       {/* ── Main ── */}
       <main className="max-w-4xl mx-auto px-6 py-8">
+        {/* ── Login Gate ── */}
+        {!isAuthenticated ? (
+          <div className="max-w-md mx-auto">
+            <Card>
+              <CardHeader className="pb-3">
+                <CardTitle className="text-base font-semibold">登入 MeetFlow</CardTitle>
+              </CardHeader>
+              <CardContent className="pt-0">
+                <p className="text-sm text-muted-foreground mb-3">
+                  請輸入使用者名稱（不得為空白）。若名稱尚未註冊，系統會詢問是否新增。
+                </p>
+                <div className="flex items-center gap-2">
+                  <Input
+                    placeholder="輸入使用者名稱"
+                    value={loginInput}
+                    onChange={(e) => setLoginInput(e.target.value)}
+                    onKeyDown={(e) => e.key === "Enter" && handleLogin()}
+                    autoFocus
+                  />
+                  <Button onClick={handleLogin} disabled={!loginInput.trim()}>
+                    登入
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
+          </div>
+        ) : null}
+
+        {/* ── Scheduler UI (gated) ── */}
+        {isAuthenticated ? (
         <Tabs defaultValue="members">
           <TabsList className="mb-8 h-10">
             <TabsTrigger value="members" className="gap-1.5 text-sm">
@@ -428,6 +565,7 @@ export default function MeetFlow() {
             )}
           </TabsContent>
         </Tabs>
+        ) : null}
       </main>
     </div>
   );
