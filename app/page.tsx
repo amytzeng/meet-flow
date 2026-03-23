@@ -158,6 +158,17 @@ function writeGroupToStorage(group: GroupData) {
   }
 }
 
+function deleteGroupFromStorage(groupId: GroupId) {
+  try {
+    if (typeof window === "undefined") return;
+    window.localStorage.removeItem(getGroupStorageKey(groupId));
+    const idx = readGroupsIndexFromStorage().filter((id) => id !== groupId);
+    writeGroupsIndexToStorage(idx);
+  } catch {
+    // ignore
+  }
+}
+
 function getMemberIdFromUsername(username: string): string {
   return `user:${username.trim()}`;
 }
@@ -324,6 +335,7 @@ export default function MeetFlow() {
   const [groupInput, setGroupInput] = useState<string>("");
   const [groupDialogOpen, setGroupDialogOpen] = useState(false);
   const [groupMemberPickerOpen, setGroupMemberPickerOpen] = useState(false);
+  const [groupEditOpen, setGroupEditOpen] = useState(false);
   const [pendingCreateGroupId, setPendingCreateGroupId] = useState<GroupId | null>(null);
   const [pendingMemberIds, setPendingMemberIds] = useState<string[]>([]);
   const [selectedGroup, setSelectedGroup] = useState<GroupId | "all">("all");
@@ -541,6 +553,41 @@ export default function MeetFlow() {
     setPendingMemberIds([]);
     setGroupMemberPickerOpen(false);
     setGroupDialogOpen(false);
+  }
+
+  function handleDeleteCurrentGroup() {
+    if (selectedGroup === "all") return;
+    if (typeof window !== "undefined") {
+      const ok = window.confirm(`是否刪除群組「${selectedGroup}」？`);
+      if (!ok) return;
+    }
+    deleteGroupFromStorage(selectedGroup);
+    setGroups(readGroupsIndexFromStorage());
+    setSelectedGroup("all");
+    setGroupEditOpen(false);
+  }
+
+  function handleLeaveCurrentGroup() {
+    if (selectedGroup === "all" || !currentMemberId) return;
+    if (typeof window !== "undefined") {
+      const ok = window.confirm(`是否退出群組「${selectedGroup}」？`);
+      if (!ok) return;
+    }
+    const existing = readGroupFromStorage(selectedGroup);
+    if (!existing) {
+      setSelectedGroup("all");
+      setGroupEditOpen(false);
+      return;
+    }
+    const nextMemberIds = existing.memberIds.filter((id) => id !== currentMemberId);
+    if (nextMemberIds.length === 0) {
+      deleteGroupFromStorage(selectedGroup);
+    } else {
+      writeGroupToStorage({ groupId: selectedGroup, memberIds: nextMemberIds });
+    }
+    setGroups(readGroupsIndexFromStorage());
+    setSelectedGroup("all");
+    setGroupEditOpen(false);
   }
 
   // ─── Auth: Logout flow ──────────────────────────────────────────────────────
@@ -898,6 +945,37 @@ export default function MeetFlow() {
                   {gid}
                 </Button>
               ))}
+              <Dialog open={groupEditOpen} onOpenChange={setGroupEditOpen}>
+                <DialogTrigger asChild>
+                  <Button size="sm" variant="outline" disabled={selectedGroup === "all"}>
+                    編輯
+                  </Button>
+                </DialogTrigger>
+                <DialogContent className="sm:max-w-xs">
+                  <DialogHeader>
+                    <DialogTitle>編輯群組「{selectedGroup === "all" ? "" : selectedGroup}」</DialogTitle>
+                  </DialogHeader>
+                  <div className="mt-2 flex flex-col gap-2">
+                    <Button
+                      variant="destructive"
+                      onClick={handleDeleteCurrentGroup}
+                      disabled={selectedGroup === "all"}
+                    >
+                      刪除群組
+                    </Button>
+                    <Button
+                      variant="outline"
+                      onClick={handleLeaveCurrentGroup}
+                      disabled={selectedGroup === "all"}
+                    >
+                      退出群組
+                    </Button>
+                    <Button variant="ghost" onClick={() => setGroupEditOpen(false)}>
+                      取消
+                    </Button>
+                  </div>
+                </DialogContent>
+              </Dialog>
             </div>
 
             <Card>
